@@ -36,6 +36,7 @@ import {
   resolveSshHost,
   resolveSshPasswordPrompt,
 } from "./methods/sshEnvironment.ts";
+import { checkReplitSsh, saveReplitHost } from "./methods/replit.ts";
 import {
   checkForUpdate,
   downloadUpdate,
@@ -159,6 +160,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
 
   yield* ipc.handle(discoverSshHosts);
   yield* ipc.handle(resolveSshHost);
+  yield* ipc.handle(saveReplitHost);
+  yield* ipc.handle(checkReplitSsh);
   yield* ipc.handle(ensureSshEnvironment);
   yield* ipc.handle(disconnectSshEnvironment);
   yield* ipc.handle(releaseSshTunnelClaim);

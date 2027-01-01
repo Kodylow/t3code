@@ -1,6 +1,7 @@
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import { useState } from "react";
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -9,9 +10,14 @@ import { render, stubGlobal } from "../../../test/render";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 
 const mocks = vi.hoisted(() => ({
-  connectSshEnvironment: vi.fn<(input: unknown) => Promise<AtomCommandResult<void, Error>>>(
-    async () => AsyncResult.success(undefined),
+  connectSshEnvironment: vi.fn<(input: unknown) => Promise<AtomCommandResult<string, Error>>>(
+    async () => AsyncResult.success("replit-machine"),
   ),
+  navigate: vi.fn(async () => {}),
+  saveReplitHost: vi.fn(async (_command: string) => ({ alias: "t3-replit-aaaaaa" })),
+  checkReplitSsh: vi.fn<DesktopBridge["checkReplitSsh"]>(),
+  openExternal: vi.fn(async (_url: string) => true),
+  hosts: [] as Array<{ alias: string; hostname: string }>,
   connectPairing: vi.fn<(input: unknown) => Promise<AtomCommandResult<void, Error>>>(async () =>
     AsyncResult.success(undefined),
   ),
@@ -22,6 +28,10 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: ((command: unknown) => command) as never,
 }));
+vi.mock(import("@tanstack/react-router"), async (original) => ({
+  ...(await original()),
+  useNavigate: (() => mocks.navigate) as never,
+}));
 vi.mock(import("~/connection/onboarding"), async (original) => ({
   ...(await original()),
   connectSshEnvironment: mocks.connectSshEnvironment as never,
@@ -30,7 +40,12 @@ vi.mock(import("~/connection/onboarding"), async (original) => ({
 vi.mock(import("~/state/query"), async (original) => ({
   ...(await original()),
   useEnvironmentQuery: (() => ({
-    data: [],
+    data: mocks.hosts.map((host) => ({
+      ...host,
+      username: null,
+      port: null,
+      source: "ssh-config",
+    })),
     isPending: false,
     error: null,
     refresh: mocks.refresh,
@@ -70,7 +85,22 @@ function Owner({ prefill = null }: { readonly prefill?: AddEnvironmentPrefill | 
 function setup() {
   mocks.connectSshEnvironment.mockClear();
   mocks.connectPairing.mockClear();
-  return stubGlobal("desktopBridge", {});
+  mocks.navigate.mockClear();
+  mocks.hosts.length = 0;
+  mocks.saveReplitHost.mockClear();
+  mocks.openExternal.mockClear();
+  mocks.checkReplitSsh.mockReset().mockResolvedValue({ status: "ready" });
+  return stubGlobal("desktopBridge", {
+    saveReplitHost: mocks.saveReplitHost,
+    checkReplitSsh: mocks.checkReplitSsh,
+    openExternal: mocks.openExternal,
+    resolveSshHost: async (alias: string) => ({
+      alias,
+      hostname: alias,
+      username: null,
+      port: null,
+    }),
+  });
 }
 
 const remoteCard = () => page.getByRole("button", { name: /Remote link/ });
@@ -123,6 +153,53 @@ describe("AddEnvironmentDialog", () => {
     await vi.waitFor(() => expect(mocks.connectSshEnvironment).toHaveBeenCalledOnce());
     expect(mocks.connectSshEnvironment.mock.calls[0]![0]).toMatchObject({
       expectedEnvironmentId: vm,
+    });
+  });
+
+  it("connects Replit from the SSH config in one click and opens its agent setup", async () => {
+    using _bridge = setup();
+    mocks.hosts.push(
+      { alias: "devbox", hostname: "devbox.example.com" },
+      { alias: "replit", hostname: "ssh.example.replit.dev" },
+    );
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.click(page.getByRole("button", { name: /^Replit/ }));
+    await userEvent.click(page.getByRole("button", { name: "replit", exact: true }));
+
+    await vi.waitFor(() =>
+      expect(mocks.navigate).toHaveBeenCalledWith({
+        to: "/welcome",
+        hash: "agents:replit-machine",
+      }),
+    );
+    expect(mocks.connectSshEnvironment.mock.calls[0]![0]).toMatchObject({
+      target: { alias: "replit" },
+    });
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("asks a new computer for its key, then connects by itself", async () => {
+    using _bridge = setup();
+    mocks.checkReplitSsh.mockResolvedValue({ status: "needs-key", publicKey: "ssh-ed25519 KEY" });
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.click(page.getByRole("button", { name: /^Replit/ }));
+    await userEvent.fill(page.getByLabelText("SSH command from Replit"), "ssh box@a.replit.dev");
+    await userEvent.click(page.getByRole("button", { name: "Connect", exact: true }));
+    expect(mocks.saveReplitHost).toHaveBeenCalledWith("ssh box@a.replit.dev");
+
+    await userEvent.click(page.getByRole("button", { name: "Copy key and open Replit" }));
+    await expect.element(page.getByText("Waiting for Replit…")).toBeInTheDocument();
+    expect(mocks.openExternal).toHaveBeenCalledWith("https://replit.com/settings/advanced");
+    expect(mocks.connectSshEnvironment).not.toHaveBeenCalled();
+
+    mocks.checkReplitSsh.mockResolvedValue({ status: "ready" });
+    await vi.waitFor(() => expect(mocks.navigate).toHaveBeenCalledOnce(), 5_000);
+    expect(mocks.connectSshEnvironment.mock.calls[0]![0]).toMatchObject({
+      target: { alias: "t3-replit-aaaaaa" },
     });
   });
 

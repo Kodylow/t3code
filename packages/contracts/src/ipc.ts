@@ -1145,6 +1145,13 @@ export type DesktopThreadNotificationEvent =
       >;
     };
 
+export const DesktopReplitSshCheck = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("ready") }),
+  // Replit does not know this computer yet; the user adds this key to their account.
+  Schema.Struct({ status: Schema.Literal("needs-key"), publicKey: Schema.String }),
+]);
+export type DesktopReplitSshCheck = typeof DesktopReplitSshCheck.Type;
+
 export interface DesktopBridge {
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
@@ -1211,6 +1218,9 @@ export interface DesktopBridge {
   setConnectionCatalog: (catalog: string, sshTunnelClaim?: string) => Promise<boolean>;
   discoverSshHosts: () => Promise<readonly DesktopDiscoveredSshHost[]>;
   resolveSshHost: (alias: string) => Promise<DesktopSshEnvironmentTarget>;
+  /** Saves the machine in the ssh command Replit shows as an SSH host, with a key for it. */
+  saveReplitHost: (command: string) => Promise<{ readonly alias: string }>;
+  checkReplitSsh: (alias: string) => Promise<DesktopReplitSshCheck>;
   requestSnapShotPermissions: (includeAccessibility: boolean) => Promise<void>;
   getSnapShotState: () => Promise<DesktopSnapShotState>;
   setupSnapShot: (action: DesktopSnapShotSetupAction) => Promise<void>;

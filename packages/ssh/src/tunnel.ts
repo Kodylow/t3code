@@ -394,6 +394,23 @@ function probe() {
 })().catch(() => process.exit(1));
 `;
 
+// Replit starts SSH sessions in its own folder under /tmp instead of the user's home, so agents
+// would save sign-ins where nothing else on the machine looks. Claude Code also refuses full access
+// as root unless told the machine is a sandbox.
+const REMOTE_REPLIT_ENV_SCRIPT = `if [ -n "\${REPL_ID:-}" ]; then
+  case "$HOME" in
+    /tmp/*)
+      T3_LOGIN_HOME="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
+      if [ -d "$T3_LOGIN_HOME" ] && [ -w "$T3_LOGIN_HOME" ]; then
+        export HOME="$T3_LOGIN_HOME"
+        cd "$HOME"
+      fi
+      ;;
+  esac
+  if [ "$(id -u)" = "0" ]; then export IS_SANDBOX=1; fi
+fi
+`;
+
 const REMOTE_NODE_ENV_SCRIPT = `prepend_path_if_dir() {
   if [ -d "$1" ]; then
     case ":$PATH:" in
@@ -810,7 +827,7 @@ fi`;
 
 // The desktop app on the host also takes .launch.lock while it takes the home back from a managed server (DesktopHomeOwner.ts).
 const REMOTE_LAUNCH_SCRIPT = `set -eu
-# sh -s executes complete commands as they arrive. Parse the entire launch before
+${REMOTE_REPLIT_ENV_SCRIPT}# sh -s executes complete commands as they arrive. Parse the entire launch before
 # taking the lock, then exit without waiting for SSH to deliver EOF.
 {
 @@T3_NODE_ENV_SCRIPT@@
@@ -1332,7 +1349,7 @@ exit 0
 `;
 
 const REMOTE_PAIRING_SCRIPT = `set -eu
-STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
+${REMOTE_REPLIT_ENV_SCRIPT}STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
 DEFAULT_SERVER_HOME="$HOME/.t3"
 RUNNER_FILE="$STATE_DIR/run-t3.sh"
 @@T3_ENSURE_T3_HOME_SCRIPT@@
@@ -1346,7 +1363,7 @@ PAIRING_BASE_DIR="$DEFAULT_SERVER_HOME"
 `;
 
 const REMOTE_STOP_SCRIPT = `set -eu
-STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
+${REMOTE_REPLIT_ENV_SCRIPT}STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
 PID_FILE="$STATE_DIR/pid"
 PORT_FILE="$STATE_DIR/port"
 MANAGED_FILE="$STATE_DIR/managed"
@@ -1378,7 +1395,7 @@ printf '{"stopped":true}\\n'
 `;
 
 const REMOTE_LOG_TAIL_SCRIPT = `set -eu
-STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
+${REMOTE_REPLIT_ENV_SCRIPT}STATE_DIR="$HOME/.t3/ssh-launch/@@T3_STATE_KEY@@"
 LOG_FILE="$STATE_DIR/server.log"
 if [ -f "$LOG_FILE" ]; then
   tail -n 80 "$LOG_FILE" 2>/dev/null || true
