@@ -114,6 +114,32 @@ const launchStateKey = (command: ChildProcess.Command) =>
   /exec sh -s -- ([^"]+)"/u.exec(commandArgs(command).join(" "))?.[1];
 
 describe("ssh tunnel scripts", () => {
+  it("starts in the user's own home on Replit, and leaves other hosts alone", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-replit-home-"));
+    try {
+      const home = NodePath.join(root, "home");
+      const bin = NodePath.join(root, "bin");
+      NodeFS.mkdirSync(home);
+      NodeFS.mkdirSync(bin);
+      const getent = NodePath.join(bin, "getent");
+      NodeFS.writeFileSync(getent, `#!/bin/sh\necho "me:x:1:1::${home}:/bin/sh"\n`, {
+        mode: 0o755,
+      });
+      const setup = SshTunnel.buildRemoteLaunchScript({ archiveVersion: "1.2.3" }).split(
+        "\n{\n",
+      )[0]!;
+      const homeFor = (replId: string) =>
+        NodeChildProcess.execFileSync("/bin/sh", ["-c", `${setup}\nprintf %s "$HOME"`], {
+          encoding: "utf8",
+          env: { PATH: `${bin}:/usr/bin:/bin`, HOME: "/tmp/ssh-session", REPL_ID: replId },
+        });
+      assert.equal(homeFor("machine"), home);
+      assert.equal(homeFor(""), "/tmp/ssh-session");
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("rejects archive versions that are not a single exact version segment", () => {
     for (const archiveVersion of [
       "../other",

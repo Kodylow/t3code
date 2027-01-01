@@ -1,10 +1,15 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
+import { useNavigate } from "@tanstack/react-router";
 import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
-import type { DesktopDiscoveredSshHost, DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
+import type {
+  DesktopBridge,
+  DesktopDiscoveredSshHost,
+  DesktopSshEnvironmentTarget,
+} from "@t3tools/contracts/ipc";
 import {
   RelayConnectionRegistration,
   RelayConnectionTarget,
@@ -39,7 +44,9 @@ import {
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
+import { ReplitIcon } from "../Icons";
 import { AnimatedHeight } from "../AnimatedHeight";
+import { ReplitConnect } from "./ReplitConnect";
 import { environmentCatalog } from "~/connection/catalog";
 import {
   connectPairing as connectPairingAtom,
@@ -66,11 +73,14 @@ import {
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const SSH_PROTOCOL_NAME = "SSH";
+const REPLIT_NAME = "Replit";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
 // known_hosts can list one host on several ports. Its own bracketed form keeps an IPv6
 // host's port separate from the address; no portless known_hosts entry has that form.
 const sshHostSuggestionValue = (target: DesktopDiscoveredSshHost) =>
   target.port === null ? target.alias : `[${target.alias}]:${target.port}`;
+
+type ConnectionMode = "remote" | "ssh" | "replit";
 
 export function AddEnvironmentDialog({
   open,
@@ -93,6 +103,7 @@ export function AddEnvironmentDialog({
   const m = useMessages();
   const gt = useGT();
   const desktopBridge = window.desktopBridge;
+  const navigate = useNavigate();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const connectPairing = useAtomCommand(connectPairingAtom, { reportFailure: false });
   const connectSshEnvironment = useAtomCommand(connectSshEnvironmentAtom, {
@@ -119,7 +130,7 @@ export function AddEnvironmentDialog({
     }
     return keys;
   })();
-  const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh">("remote");
+  const [savedBackendMode, setSavedBackendMode] = useState<ConnectionMode>("remote");
   const [savedBackendHost, setSavedBackendHost] = useState(prefill?.host ?? "");
   const [savedBackendPairingCode, setSavedBackendPairingCode] = useState("");
   const [savedBackendSshHost, setSavedBackendSshHost] = useState("");
@@ -129,7 +140,7 @@ export function AddEnvironmentDialog({
   const highlightedSshHostRef = useRef<DesktopDiscoveredSshHost | undefined>(undefined);
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
   const savedBackendSessionRef = useRef(0);
-  const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
+  const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode !== "remote";
   const desktopSshHosts = useEnvironmentQuery(
     isSshDiscoveryActive ? desktopSshHostsStateAtom : null,
     useMessages(),
@@ -193,6 +204,12 @@ export function AddEnvironmentDialog({
       return;
     }
     handleOpenChange(false);
+    setIsAddingSavedBackend(false);
+    if (savedBackendMode === "replit" && !routeTarget) {
+      // Agents sign in next, on the same page a new computer gets.
+      await navigate({ to: "/welcome", hash: `agents:${result.value}` });
+      return;
+    }
     toastManager.add({
       type: "success",
       title: routeTarget ? gt`Route added` : gt`Environment connected`,
@@ -200,7 +217,6 @@ export function AddEnvironmentDialog({
         ? gt`${{ environment: routeTarget.label }} can now be reached over SSH ${{ host: target.alias }}.`
         : gt`${{ host: target.alias }} is ready over an SSH-managed tunnel.`,
     });
-    setIsAddingSavedBackend(false);
   };
 
   const handleAddSavedBackend = async () => {
@@ -388,7 +404,7 @@ export function AddEnvironmentDialog({
     if (!fillFromPairingUrl(value)) setSavedBackendPairingCode(value);
   };
   const renderConnectionModeCard = (input: {
-    readonly mode: "remote" | "ssh";
+    readonly mode: ConnectionMode;
     readonly title: string;
     readonly description: string;
     readonly icon?: ReactNode;
@@ -668,6 +684,22 @@ export function AddEnvironmentDialog({
     </div>
   );
 
+  const renderReplit = (bridge: DesktopBridge) => (
+    <ReplitConnect
+      bridge={bridge}
+      hosts={unsavedDiscoveredSshHosts}
+      error={error}
+      onConnect={async (alias) => {
+        onErrorChange(null);
+        try {
+          await connectSavedBackendSshTarget(await bridge.resolveSshHost(alias));
+        } catch (cause) {
+          onErrorChange(formatDesktopSshConnectionError(cause, m));
+        }
+      }}
+    />
+  );
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <SharedTooltipTrigger
@@ -708,7 +740,20 @@ export function AddEnvironmentDialog({
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div
+              className={cn(
+                "grid gap-3",
+                desktopBridge && !routeTarget && !prefill ? "sm:grid-cols-3" : "sm:grid-cols-2",
+              )}
+            >
+              {desktopBridge && !routeTarget && !prefill
+                ? renderConnectionModeCard({
+                    mode: "replit",
+                    title: REPLIT_NAME,
+                    description: gt`Run agents on your Replit cloud computers.`,
+                    icon: <ReplitIcon aria-hidden className="size-4" />,
+                  })
+                : null}
               {renderConnectionModeCard({
                 mode: "remote",
                 title: gt`Remote link`,
@@ -725,7 +770,11 @@ export function AddEnvironmentDialog({
                 : null}
             </div>
             <AnimatedHeight>
-              {savedBackendMode === "ssh" ? renderSshFields() : renderRemoteModeBody()}
+              {savedBackendMode === "replit" && desktopBridge
+                ? renderReplit(desktopBridge)
+                : savedBackendMode === "ssh"
+                  ? renderSshFields()
+                  : renderRemoteModeBody()}
             </AnimatedHeight>
           </div>
         </DialogPanel>

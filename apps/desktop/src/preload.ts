@@ -227,6 +227,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ),
   discoverSshHosts: () => ipcRenderer.invoke(IpcChannels.DISCOVER_SSH_HOSTS_CHANNEL),
   resolveSshHost: (alias) => ipcRenderer.invoke(IpcChannels.RESOLVE_SSH_HOST_CHANNEL, alias),
+  saveReplitHost: (command) => ipcRenderer.invoke(IpcChannels.SAVE_REPLIT_HOST_CHANNEL, command),
+  checkReplitSsh: (alias) => ipcRenderer.invoke(IpcChannels.CHECK_REPLIT_SSH_CHANNEL, alias),
   ensureSshEnvironment: async (target, options) =>
     unwrapEnsureSshEnvironmentResult(
       await ipcRenderer.invoke(IpcChannels.ENSURE_SSH_ENVIRONMENT_CHANNEL, {
